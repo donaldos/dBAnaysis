@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 import time
@@ -24,6 +25,8 @@ from dbmeter.core.types import AudioBlock
 logger = logging.getLogger(__name__)
 
 _QUEUE_POLL_S = 0.2
+_START_ATTEMPTS = 3
+_START_RETRY_DELAY_S = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,22 +110,50 @@ class SoundDeviceSource:
         self._write_slot = (slot + 1) % self._ring_blocks
         self._slots.put_nowait(slot)
 
-    def blocks(self) -> Iterator[AudioBlock]:
-        try:
-            stream = sd.InputStream(
-                device=self._device,
-                channels=1,
-                samplerate=self._sample_rate,
-                blocksize=self._block_size,
-                dtype="float32",
-                callback=self._callback,
-            )
-            stream.start()
-        except (sd.PortAudioError, ValueError) as exc:
-            raise AudioDeviceError(
-                f"입력 장치를 열 수 없음 (device={self._device!r}, {self._sample_rate} Hz): {exc}"
-            ) from exc
+    def _open_stream(self) -> Any:
+        """입력 스트림을 열고 시작한다. 일시적인 PortAudio 오류는 재시도한다.
 
+        WSLg처럼 오디오 서버가 유휴 상태에서 깨어나는 데 시간이 걸리면 첫 시작이
+        'Wait timed out'(PaErrorCode -9987)으로 실패하고 재시도하면 성공한다.
+        장치 이름 오류(ValueError)는 재시도해도 소용없으므로 바로 실패한다.
+        """
+        last_exc: Exception | None = None
+        for attempt in range(1, _START_ATTEMPTS + 1):
+            stream = None
+            try:
+                stream = sd.InputStream(
+                    device=self._device,
+                    channels=1,
+                    samplerate=self._sample_rate,
+                    blocksize=self._block_size,
+                    dtype="float32",
+                    callback=self._callback,
+                )
+                stream.start()
+                return stream
+            except ValueError as exc:
+                last_exc = exc
+                break
+            except sd.PortAudioError as exc:
+                last_exc = exc
+                if stream is not None:
+                    with contextlib.suppress(sd.PortAudioError):
+                        stream.close()
+                if attempt < _START_ATTEMPTS:
+                    logger.warning(
+                        "입력 스트림 시작 실패 (%d/%d), %.1f s 후 재시도: %s",
+                        attempt,
+                        _START_ATTEMPTS,
+                        _START_RETRY_DELAY_S,
+                        exc,
+                    )
+                    time.sleep(_START_RETRY_DELAY_S)
+        raise AudioDeviceError(
+            f"입력 장치를 열 수 없음 (device={self._device!r}, {self._sample_rate} Hz): {last_exc}"
+        ) from last_exc
+
+    def blocks(self) -> Iterator[AudioBlock]:
+        stream = self._open_stream()
         start_t = time.monotonic()
         emitted = 0
         try:

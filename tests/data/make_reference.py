@@ -86,7 +86,9 @@ def main() -> None:
         print("expected.json이 이미 있다. 갱신하려면 --update")
         return
     expected = {name: measure(DATA_DIR / name) for name in REFERENCES}
-    EXPECTED_PATH.write_text(json.dumps(expected, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    EXPECTED_PATH.write_text(
+        json.dumps(expected, indent=2, ensure_ascii=False) + "\n", "utf-8", newline="\n"
+    )
     print(f"기록: {EXPECTED_PATH.name}")
 
 
