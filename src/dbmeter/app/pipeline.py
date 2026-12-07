@@ -10,10 +10,15 @@ import threading
 from dataclasses import dataclass
 
 from dbmeter.app.config import MeterSettings
+from dbmeter.app.paths import AppPaths, default_paths
+from dbmeter.app.services import AppServices
+from dbmeter.calibration.profile import ProfileStore
+from dbmeter.capture.devices import InputDeviceInfo
 from dbmeter.core.events import EventBus
 from dbmeter.core.protocols import AudioSource, Sink
 from dbmeter.core.types import LevelReading, Response, Weighting
 from dbmeter.dsp.metrics import LevelMeter
+from dbmeter.storage.sqlite_repo import SqliteSessionRepository
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +127,7 @@ def create_source(settings: MeterSettings) -> AudioSource:
         device=settings.device,
         sample_rate=settings.sample_rate,
         block_size=settings.block_size,
+        wasapi_exclusive=settings.wasapi_exclusive,
     )
 
 
@@ -138,3 +144,20 @@ def create_pipeline(
         reading_interval_s=settings.reading_interval_s,
     )
     return MeasurementPipeline(src, meter, EventBus[LevelReading]())
+
+
+def create_services(paths: AppPaths | None = None) -> AppServices:
+    """사용자 데이터 저장소(설정 파일·보정 프로필·세션 DB)를 조립한다."""
+    p = paths if paths is not None else default_paths()
+    return AppServices(
+        paths=p,
+        profiles=ProfileStore(p.profiles_dir),
+        repository=SqliteSessionRepository(p.sessions_db),
+        device_resolver=_resolve_device,
+    )
+
+
+def _resolve_device(device: int | str | None) -> InputDeviceInfo:
+    from dbmeter.capture.sounddevice_source import resolve_input_device
+
+    return resolve_input_device(device)

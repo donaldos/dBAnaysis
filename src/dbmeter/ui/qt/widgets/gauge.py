@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen, QPolygonF
+from PySide6.QtGui import QFont, QPainter, QPaintEvent, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from dbmeter.ui.qt import theme
@@ -38,6 +38,7 @@ class GaugeWidget(QWidget):
         radius = side / 2
         band = max(8.0, side * 0.06)
 
+        pal = theme.current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         arc_rect = rect.adjusted(band, band, -band, -band)
@@ -53,7 +54,7 @@ class GaugeWidget(QWidget):
             if hi <= lo:
                 continue
             a0, a1 = self._angle(lo), self._angle(hi)
-            color = QColor(theme.ZONE_COLORS[zone])  # 공유 상수를 변경하지 않도록 복사
+            color = pal.zone_color(zone)
             color.setAlpha(90)
             pen = QPen(color, band, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap)
             p.setPen(pen)
@@ -62,21 +63,22 @@ class GaugeWidget(QWidget):
         # 현재 값 호
         spl = self._vm.spl
         if not math.isnan(spl):
-            color = theme.ZONE_COLORS[self._vm.zone]
+            color = pal.zone_color(self._vm.zone)
             p.setPen(QPen(color, band, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
             a0, a1 = self._angle(self._scale_min()), self._angle(spl)
             p.drawArc(arc_rect, round(a0 * 16), round((a1 - a0) * 16))
 
         # 눈금과 라벨 (10 dB 간격)
         font = QFont(self.font())
-        font.setPointSizeF(max(7.0, side * 0.035))
+        # 포인트 단위는 Windows(96 dpi)와 macOS(72 dpi)에서 크기가 달라지므로 픽셀로 지정
+        font.setPixelSize(max(9, round(side * 0.046)))
         p.setFont(font)
         tick_outer = radius - band * 2.2
         lo_tick = math.ceil(self._scale_min() / 10) * 10
         for level in range(int(lo_tick), int(SCALE_MAX_DB) + 1, 10):
             rad = math.radians(self._angle(level))
             cos, sin = math.cos(rad), -math.sin(rad)
-            p.setPen(QPen(theme.TEXT_DIM, 2))
+            p.setPen(QPen(pal.color("text_dim"), 2))
             p.drawLine(
                 QPointF(center.x() + cos * tick_outer, center.y() + sin * tick_outer),
                 QPointF(center.x() + cos * (tick_outer - 8), center.y() + sin * (tick_outer - 8)),
@@ -96,19 +98,19 @@ class GaugeWidget(QWidget):
             tip = QPointF(center.x() + cos * r_tip, center.y() + sin * r_tip)
             base = QPointF(center.x() + cos * r_base, center.y() + sin * r_base)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(theme.ACCENT)
+            p.setBrush(pal.color("accent"))
             p.drawPolygon(QPolygonF([tip, base + perp, base - perp]))
 
         # 바늘
         if not math.isnan(spl):
             rad = math.radians(self._angle(spl))
             needle = radius - band * 3.2
-            p.setPen(QPen(theme.TEXT, 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setPen(QPen(pal.color("text"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawLine(
                 center,
                 QPointF(center.x() + math.cos(rad) * needle, center.y() - math.sin(rad) * needle),
             )
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.TEXT)
+        p.setBrush(pal.color("text"))
         p.drawEllipse(center, 6, 6)
         p.end()

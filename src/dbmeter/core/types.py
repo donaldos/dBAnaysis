@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -62,3 +63,8 @@ class LevelReading:
     weighting: Weighting
     response: Response
     elapsed_s: float  # 측정(마지막 리셋) 시작 후 경과 시간
+    # 직전 판독 이후 구간 통계 (1초 요약 등 구간 집계용). 샘플 단위로 계산한다.
+    interval_leq: float = math.nan
+    interval_lmax: float = math.nan
+    interval_lmin: float = math.nan  # 워밍업 구간이면 NaN
+    interval_peak: float = math.nan

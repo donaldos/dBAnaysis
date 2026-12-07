@@ -11,8 +11,77 @@ uv run dbmeter gui            # GUI
 uv run pytest                 # 테스트 (hardware 제외)
 ```
 
-보정 전 기본 오프셋은 120 dB(디지털 RMS 1.0 = 120 dB SPL)이다. 실제 값과 맞추려면
-`--offset-db` 옵션이나 `DBMETER_OFFSET_DB` 환경 변수로 조정한다. 정식 보정 기능은 Phase 2에서 제공한다.
+## 보정
+
+보정 전 기본 오프셋은 120 dB(디지털 RMS 1.0 = 120 dB SPL)이므로 표시값이 실제와 크게 다를 수 있다.
+장치(호스트 API + 이름)·샘플레이트별로 보정 프로필을 저장해 두면 측정 때 자동 적용된다.
+GUI의 **보정** 탭이나 CLI에서 할 수 있다.
+
+```bash
+# 음향 교정기(94/114 dB @ 1 kHz)를 마이크에 끼우고 켠 뒤
+uv run dbmeter calibrate auto --reference 94 -t 5
+
+# 기준 계측기와 같은 소리를 동시에 측정해 값 맞추기 (가중치를 같게)
+uv run dbmeter calibrate manual --reference 62.3 -t 10 -w a
+uv run dbmeter calibrate manual --reference 62.3 --measured 58.1   # 이미 잰 값이 있으면
+
+uv run dbmeter calibrate show                # 저장된 프로필
+uv run dbmeter calibrate export p.json       # 다른 PC로 옮기기 / import p.json
+uv run dbmeter calibrate reset               # 현재 장치 보정 삭제
+```
+
+- 자동 보정은 1초 안정화 후 측정하며, 표준편차가 0.2 dB를 넘으면 실패 처리한다.
+- 한 번에 바꿀 수 있는 보정량은 ±50 dB이다.
+- Windows에서는 설정의 **WASAPI 단독 모드**를 켜면 OS 오디오 처리(AGC·잡음 억제)를 거치지 않는다.
+  단독 모드가 아니면 측정 화면에 경고가 표시된다.
+- `--offset-db`나 `DBMETER_OFFSET_DB`를 주면 프로필보다 우선한다 (임시 확인용).
+
+## 측정 기록
+
+측정은 기본적으로 1초 요약(Leq·Lmax·Lmin·Peak) 단위로 SQLite에 저장된다 (`--no-record`나 설정에서 끔).
+
+```bash
+uv run dbmeter sessions list
+uv run dbmeter sessions show 3
+uv run dbmeter sessions export 3 out.csv
+uv run dbmeter sessions delete 3
+```
+
+## 데이터 위치
+
+| 내용 | Windows | macOS | Linux |
+|---|---|---|---|
+| 설정 `settings.json` | `%LOCALAPPDATA%\dbmeter\` | `~/Library/Application Support/dbmeter/` | `~/.config/dbmeter/` |
+| 보정 프로필 `profiles/*.json`, 기록 `sessions.db` | `%LOCALAPPDATA%\dbmeter\` | `~/Library/Application Support/dbmeter/` | `~/.local/share/dbmeter/` |
+
+`DBMETER_HOME`을 지정하면 그 아래 `config/`, `data/`를 쓴다. GUI 설정 탭 아래에 실제 데이터 폴더가 표시된다.
+
+## macOS에서 실행
+
+GUI·CLI 코드는 Windows와 같다. 화면은 모든 OS에서 Qt Fusion 스타일과 자체 테마 색을 써서 똑같이 보인다.
+macOS 차이는 아래와 같다.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh   # 또는 brew install uv
+git clone <저장소> && cd dBAnalysis
+uv sync
+uv run dbmeter devices     # 호스트 API가 'Core Audio'인 장치가 나온다
+uv run dbmeter gui
+```
+
+- **마이크 권한**: 처음 측정할 때 macOS가 *실행한 앱*(터미널, iTerm, VS Code 등)에 마이크 권한을 묻는다.
+  거부하면 오류 없이 **0으로 채운 신호**가 들어와 값이 아주 낮게 표시된다.
+  이 경우 dbmeter가 2초 안에 "마이크 입력이 완전히 무음(0)" 경고를 띄운다.
+  - 해결: 시스템 설정 > 개인정보 보호 및 보안 > 마이크에서 해당 앱을 켜고 **그 앱을 다시 시작**한다.
+  - 권한 창을 다시 띄우려면 `tccutil reset Microphone` (모든 앱의 마이크 권한 초기화).
+- **OS 오디오 처리**: Core Audio 직접 입력에는 macOS 음성 처리(Voice Isolation 등)가 적용되지 않으므로 경고를 띄우지 않는다.
+  설정의 'WASAPI 단독 모드'는 Windows 전용이라 macOS에서는 보이지 않는다.
+  MacBook 내장 마이크 배열은 하드웨어 자체 처리가 있을 수 있으므로 반드시 보정하고,
+  정확도가 중요하면 USB 측정용 마이크를 쓴다.
+- **샘플레이트**: 장치를 열 수 없다는 오류가 나면 'Audio MIDI 설정' 앱에서 입력 장치 포맷을 48,000 Hz로 맞추거나 설정에서 44100 Hz를 고른다.
+- **보정 프로필은 OS별로 따로**: 장치 식별자가 `호스트 API:이름`이라 Windows에서 만든 프로필은 macOS 장치와 맞지 않는다.
+  같은 마이크라도 OS 드라이버 이득이 다르므로 macOS에서 다시 보정한다 (`calibrate export/import`로 옮길 수는 있다).
+- **Windows와 같은 폴더를 공유한다면**(동기화 폴더 등) 가상환경을 분리한다: `export UV_PROJECT_ENVIRONMENT=.venv-mac`.
 
 ## WSL에서 실행
 

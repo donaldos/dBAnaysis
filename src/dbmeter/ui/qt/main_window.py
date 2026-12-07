@@ -1,183 +1,130 @@
-"""메인 창: 계기판(숫자·게이지·카드) + 실시간 차트 + 제어."""
+"""메인 창: 측정·기록·보정·설정 탭과 상태 표시줄."""
 
 from __future__ import annotations
 
-import time
+from collections.abc import Callable
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import (
-    QButtonGroup,
-    QCheckBox,
-    QComboBox,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QMainWindow,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QTabWidget, QWidget
 
-from dbmeter.core.types import Response, Weighting
+from dbmeter.app.config import MeterSettings
+from dbmeter.app.services import MeasurementSetup
+from dbmeter.ui.i18n import tr
 from dbmeter.ui.qt import theme
-from dbmeter.ui.qt.viewmodels.meter_viewmodel import CHART_WINDOWS_S, MeterViewModel
-from dbmeter.ui.qt.widgets.chart import LevelChart
-from dbmeter.ui.qt.widgets.gauge import GaugeWidget
-from dbmeter.ui.qt.widgets.stat_card import StatCard
+from dbmeter.ui.qt.controller import AppController
+from dbmeter.ui.qt.pages.calibration_page import CalibrationPage
+from dbmeter.ui.qt.pages.history_page import HistoryPage
+from dbmeter.ui.qt.pages.meter_page import MeterPage
+from dbmeter.ui.qt.pages.settings_page import SettingsPage
+from dbmeter.ui.qt.viewmodels.calibration_viewmodel import CalibrationViewModel
+from dbmeter.ui.qt.viewmodels.history_viewmodel import HistoryViewModel
+from dbmeter.ui.qt.viewmodels.meter_viewmodel import MeterViewModel
+from dbmeter.ui.qt.viewmodels.settings_viewmodel import SettingsViewModel
 
-# Phase 1은 Fast/Slow만 지원 (Impulse는 Phase 3)
-UI_RESPONSES = (Response.FAST, Response.SLOW)
+MESSAGE_TIMEOUT_MS = 6000
+
+AskFn = Callable[[QWidget, str, str], bool]
+
+
+def _ask(parent: QWidget, title: str, text: str) -> bool:
+    return QMessageBox.question(parent, title, text) == QMessageBox.StandardButton.Yes
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, vm: MeterViewModel, source_label: str = "") -> None:
+    def __init__(
+        self,
+        controller: AppController,
+        meter_vm: MeterViewModel,
+        calibration_vm: CalibrationViewModel,
+        history_vm: HistoryViewModel,
+        settings_vm: SettingsViewModel,
+        *,
+        ask: AskFn = _ask,
+    ) -> None:
         super().__init__()
-        self._vm = vm
+        self._controller = controller
+        self.meter_vm = meter_vm
+        self.calibration_vm = calibration_vm
+        self.history_vm = history_vm
+        self.settings_vm = settings_vm
+        self.ask = ask
         self.setWindowTitle("dbmeter")
-        self.resize(1000, 720)
+        self.resize(1080, 760)
 
-        # ---- 제어 바
-        self.start_button = QPushButton("시작")
-        self.start_button.setObjectName("primary")
-        self.start_button.clicked.connect(vm.toggle_running)
-        self.reset_button = QPushButton("리셋")
-        self.reset_button.clicked.connect(vm.reset)
+        settings = controller.settings
+        self.meter_page = MeterPage(meter_vm)
+        self.history_page = HistoryPage(history_vm, settings)
+        self.calibration_page = CalibrationPage(calibration_vm)
+        self.settings_page = SettingsPage(settings_vm)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.meter_page, tr("tab.meter"))
+        self.tabs.addTab(self.history_page, tr("tab.history"))
+        self.tabs.addTab(self.calibration_page, tr("tab.calibration"))
+        self.tabs.addTab(self.settings_page, tr("tab.settings"))
+        self.setCentralWidget(self.tabs)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
-        self.weighting_group = QButtonGroup(self)
-        weighting_box = QHBoxLayout()
-        weighting_box.setSpacing(0)
-        for w in Weighting:
-            b = QPushButton(w.value)
-            b.setCheckable(True)
-            b.setChecked(w is vm.weighting)
-            b.clicked.connect(lambda _=False, w=w: vm.set_weighting(w))
-            self.weighting_group.addButton(b)
-            weighting_box.addWidget(b)
+        self.state_label = QLabel()
+        self.statusBar().addPermanentWidget(self.state_label)
 
-        self.response_group = QButtonGroup(self)
-        response_box = QHBoxLayout()
-        response_box.setSpacing(0)
-        for r in UI_RESPONSES:
-            b = QPushButton(r.value.capitalize())
-            b.setCheckable(True)
-            b.setChecked(r is vm.response)
-            b.clicked.connect(lambda _=False, r=r: vm.set_response(r))
-            self.response_group.addButton(b)
-            response_box.addWidget(b)
+        self.meter_page.calibrate_requested.connect(self.show_calibration)
+        controller.new_device.connect(self._on_new_device)
+        controller.settings_changed.connect(self.apply_settings)
+        meter_vm.changed.connect(self._update_state)
+        for vm in (calibration_vm, history_vm, settings_vm):
+            vm.message.connect(self.show_message)
+            vm.error.connect(self.show_error)
+        controller.error.connect(self.show_error)
+        self._update_state()
 
-        self.peak_hold_check = QCheckBox("Peak Hold")
-        self.peak_hold_check.toggled.connect(vm.set_peak_hold)
+    # ------------------------------------------------------------ 동작
+    def show_calibration(self) -> None:
+        self.tabs.setCurrentWidget(self.calibration_page)
 
-        self.window_combo = QComboBox()
-        for s in CHART_WINDOWS_S:
-            self.window_combo.addItem(f"{s} s", s)
-        self.window_combo.currentIndexChanged.connect(
-            lambda i: vm.set_chart_window_s(int(self.window_combo.itemData(i)))
-        )
+    def show_message(self, text: str) -> None:
+        self.statusBar().showMessage(text, MESSAGE_TIMEOUT_MS)
 
-        controls = QHBoxLayout()
-        controls.addWidget(self.start_button)
-        controls.addWidget(self.reset_button)
-        controls.addSpacing(16)
-        controls.addLayout(weighting_box)
-        controls.addSpacing(16)
-        controls.addLayout(response_box)
-        controls.addSpacing(16)
-        controls.addWidget(self.peak_hold_check)
-        controls.addStretch(1)
-        controls.addWidget(QLabel("차트"))
-        controls.addWidget(self.window_combo)
+    def show_error(self, text: str) -> None:
+        self.statusBar().showMessage(tr("meter.error", msg=text), MESSAGE_TIMEOUT_MS * 2)
 
-        # ---- 큰 숫자 + 게이지
-        self.big_label = QLabel("--.-")
-        self.big_label.setObjectName("bigValue")
-        self.big_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.unit_label = QLabel()
-        self.unit_label.setObjectName("unit")
-        self.unit_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hold_label = QLabel()
-        self.hold_label.setObjectName("hold")
-        self.hold_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.gauge = GaugeWidget(vm)
+    def apply_settings(self, settings: MeterSettings) -> None:
+        """설정 화면에서 저장된 값 적용: 테마·표시 범위·색 구간·갱신 주기."""
+        theme.apply(settings.theme)
+        self.meter_vm.update_settings(settings)
+        self.meter_page.apply_style(settings)
+        self.history_page.apply_style(settings)
 
-        meter_col = QVBoxLayout()
-        meter_col.addWidget(self.gauge, 1)
-        meter_col.addWidget(self.big_label)
-        meter_col.addWidget(self.unit_label)
-        meter_col.addWidget(self.hold_label)
+    def _update_state(self) -> None:
+        vm = self.meter_vm
+        state = tr("meter.running") if vm.running else tr("meter.stopped")
+        self.state_label.setText(f"{state}  ·  {vm.source_label}" if vm.source_label else state)
 
-        # ---- 통계 카드
-        self.cards = {
-            "leq": StatCard("Leq"),
-            "lmax": StatCard("Max"),
-            "lmin": StatCard("Min"),
-            "peak": StatCard("Peak (Z)"),
-        }
-        self.elapsed_card = StatCard("경과 시간")
-        grid = QGridLayout()
-        grid.setSpacing(10)
-        for i, card in enumerate(self.cards.values()):
-            grid.addWidget(card, i // 2, i % 2)
-        grid.addWidget(self.elapsed_card, 2, 0, 1, 2)
-        grid.setRowStretch(3, 1)
+    def _on_tab_changed(self, index: int) -> None:
+        page = self.tabs.widget(index)
+        if page is self.history_page:
+            self.history_vm.refresh()
+        elif page is self.calibration_page and self._controller.setup is None:
+            self._controller.refresh_setup()
 
-        top = QHBoxLayout()
-        top.addLayout(meter_col, 3)
-        top.addLayout(grid, 2)
-
-        self.chart = LevelChart(vm)
-
-        root = QVBoxLayout()
-        root.addLayout(controls)
-        root.addLayout(top, 3)
-        root.addWidget(self.chart, 2)
-        central = QWidget()
-        central.setLayout(root)
-        self.setCentralWidget(central)
-
-        self._source_label = source_label
-        vm.changed.connect(self.refresh)
-        vm.error_occurred.connect(lambda msg: self.statusBar().showMessage(f"오류: {msg}"))
-        self.refresh()
-
-    @property
-    def view_model(self) -> MeterViewModel:
-        return self._vm
-
-    def refresh(self) -> None:
-        vm = self._vm
-        fmt = vm.format_db
-        self.big_label.setText(fmt(vm.spl))
-        color = theme.ZONE_COLORS[vm.zone].name()
-        self.big_label.setStyleSheet(f"color: {color};")
-        self.unit_label.setText(f"{vm.unit_label}  ·  {vm.response.value.capitalize()}")
-        self.hold_label.setText(f"HOLD {fmt(vm.held)}" if vm.peak_hold else "")
-        for key, card in self.cards.items():
-            card.set_value(fmt(getattr(vm, key)))
-        self.elapsed_card.set_value(time.strftime("%H:%M:%S", time.gmtime(vm.elapsed_s)))
-        self.start_button.setText("정지" if vm.running else "시작")
-        self._sync_controls()
-        if not vm.error:
-            state = "측정 중" if vm.running else "정지"
-            self.statusBar().showMessage(f"{state}  ·  {self._source_label}")
-
-    def _sync_controls(self) -> None:
-        """컨트롤 상태를 ViewModel 값에 맞춘다 (시그널 재발생 방지)."""
-        vm = self._vm
-        for button, w in zip(self.weighting_group.buttons(), Weighting, strict=True):
-            button.setChecked(w is vm.weighting)
-        for button, r in zip(self.response_group.buttons(), UI_RESPONSES, strict=True):
-            button.setChecked(r is vm.response)
-        self.peak_hold_check.blockSignals(True)
-        self.peak_hold_check.setChecked(vm.peak_hold)
-        self.peak_hold_check.blockSignals(False)
-        idx = self.window_combo.findData(vm.chart_window_s)
-        if idx != self.window_combo.currentIndex():
-            self.window_combo.blockSignals(True)
-            self.window_combo.setCurrentIndex(idx)
-            self.window_combo.blockSignals(False)
+    def _on_new_device(self, setup: MeasurementSetup) -> None:
+        """CLAUDE.md 5절: 장치가 바뀌면 사용자에게 보정 여부를 묻는다."""
+        if setup.profile is None:
+            if self.ask(
+                self, tr("device.new.title"), tr("device.new.uncalibrated", name=setup.device_name)
+            ):
+                self.show_calibration()
+        else:
+            when = setup.profile.created_at.astimezone().strftime("%Y-%m-%d")
+            self.show_message(
+                tr(
+                    "device.new.calibrated",
+                    name=setup.device_name,
+                    offset=setup.profile.offset_db,
+                    date=when,
+                ).replace("\n", " ")
+            )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self._vm.stop()
+        self._controller.cancel_calibration()
+        self._controller.stop()
         super().closeEvent(event)

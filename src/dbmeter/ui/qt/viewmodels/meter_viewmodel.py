@@ -16,6 +16,7 @@ import numpy.typing as npt
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from dbmeter.app.config import MeterSettings
+from dbmeter.app.services import MeasurementSetup
 from dbmeter.core.types import LevelReading, Response, Weighting
 
 CHART_WINDOWS_S: tuple[int, ...] = (30, 60, 300)
@@ -28,7 +29,7 @@ class Zone(StrEnum):
 
 
 class MeasurementController(Protocol):
-    """ViewModel이 측정을 제어하는 인터페이스 (구현: SessionController)."""
+    """ViewModel이 측정을 제어하는 인터페이스 (구현: AppController)."""
 
     def start(self, weighting: Weighting, response: Response) -> None: ...
 
@@ -62,6 +63,8 @@ class MeterViewModel(QObject):
         self._latest: LevelReading | None = None
         self._held_db = math.nan
         self._error = ""
+        self._setup: MeasurementSetup | None = None
+        self._input_silent = False
         self._dirty = False
         maxlen = math.ceil(settings.history_s / settings.reading_interval_s) + 1
         self._hist_t: deque[float] = deque(maxlen=maxlen)
@@ -93,12 +96,34 @@ class MeterViewModel(QObject):
         self.error_occurred.emit(message)
         self._notify()
 
-    @Slot()
-    def on_finished(self) -> None:
-        """처리 스레드가 끝남(파일 끝, 오류)."""
-        if self._running:
-            self._running = False
+    @Slot(bool)
+    def on_running_changed(self, running: bool) -> None:
+        """컨트롤러가 측정을 시작·정지함 (파일 끝, 오류, 보정을 위한 일시 정지 등)."""
+        if running and not self._running:
+            self._clear()
+            self._error = ""
+        if running != self._running:
+            self._running = running
             self._notify()
+
+    @Slot(bool)
+    def on_input_silent(self, silent: bool) -> None:
+        """마이크 입력이 완전히 0인 상태가 시작·해제됨."""
+        if silent != self._input_silent:
+            self._input_silent = silent
+            self._notify()
+
+    @Slot(object)
+    def on_setup(self, setup: MeasurementSetup | None) -> None:
+        """장치·보정 상태가 확정됨."""
+        self._setup = setup
+        self._notify()
+
+    def update_settings(self, settings: MeterSettings) -> None:
+        """표시 설정(하한·색 구간·갱신 주기) 변경."""
+        self._settings = settings
+        self._timer.setInterval(round(1000.0 / settings.ui_refresh_hz))
+        self._notify()
 
     @Slot()
     def flush(self) -> None:
@@ -187,6 +212,35 @@ class MeterViewModel(QObject):
     @property
     def error(self) -> str:
         return self._error
+
+    @property
+    def setup(self) -> MeasurementSetup | None:
+        return self._setup
+
+    @property
+    def needs_calibration(self) -> bool:
+        """마이크 입력인데 보정 프로필이 없음."""
+        return self._setup is not None and self._setup.is_device and not self._setup.calibrated
+
+    @property
+    def input_silent(self) -> bool:
+        """측정 중인데 입력 샘플이 계속 0 (OS 마이크 권한 차단이 흔한 원인)."""
+        return self._input_silent and self._running
+
+    @property
+    def os_warning(self) -> str:
+        return (self._setup.os_warning or "") if self._setup is not None else ""
+
+    @property
+    def source_label(self) -> str:
+        s = self._setup
+        if s is None:
+            return ""
+        if not s.is_device:
+            return s.device_name
+        return (
+            f"{s.device_name} · {s.settings.sample_rate} Hz · offset {s.settings.offset_db:.1f} dB"
+        )
 
     @property
     def unit_label(self) -> str:

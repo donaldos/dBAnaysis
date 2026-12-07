@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 
 from dbmeter.app.config import MeterSettings
 from dbmeter.app.pipeline import MeasurementPipeline, create_pipeline
-from dbmeter.core.protocols import Sink
+from dbmeter.core.protocols import ClosableSink, Sink
 from dbmeter.core.types import LevelReading, Response, Weighting
 
 logger = logging.getLogger(__name__)
@@ -65,11 +65,23 @@ class MeasurementSession:
                 if on_error is not None:
                     on_error(exc)
             finally:
+                # 기록 Sink 등은 처리 스레드에서 마감한다 (마지막 판독값 이후 호출 보장)
+                for sink in sinks:
+                    if isinstance(sink, ClosableSink):
+                        try:
+                            sink.close()
+                        except Exception:
+                            logger.exception("Sink 마감 실패")
                 if on_finished is not None:
                     on_finished()
 
         self._thread = threading.Thread(target=target, name="dbmeter-pipeline", daemon=True)
         self._thread.start()
+
+    def request_stop(self) -> None:
+        """기다리지 않고 정지를 요청한다. 처리 스레드 안(Sink 콜백)에서도 호출할 수 있다."""
+        if self._pipeline is not None:
+            self._pipeline.stop()
 
     def stop(self, timeout_s: float = 2.0) -> None:
         if self._pipeline is not None:

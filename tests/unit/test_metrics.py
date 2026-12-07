@@ -104,12 +104,53 @@ def test_block_size_independent(block_size: int) -> None:
     assert len(got) == len(ref)
     for a, b in zip(got, ref, strict=True):
         assert a.elapsed_s == b.elapsed_s
-        for field in ("spl", "leq", "lmax", "lmin", "peak"):
+        for field in (
+            "spl",
+            "leq",
+            "lmax",
+            "lmin",
+            "peak",
+            "interval_leq",
+            "interval_lmax",
+            "interval_lmin",
+            "interval_peak",
+        ):
             va, vb = getattr(a, field), getattr(b, field)
             if math.isnan(vb):
                 assert math.isnan(va)
             else:
                 assert va == pytest.approx(vb, abs=1e-6), field
+
+
+def test_interval_statistics_track_each_reading_interval() -> None:
+    """구간 통계는 누적값과 달리 직전 판독 이후 구간만 반영한다."""
+    fs = 48_000
+    x = tone_burst(1000.0, 90.0 - TEST_OFFSET_DB, on_s=1.0, off_s=2.0, sample_rate=fs, lead_s=1.0)
+    readings = _run(x, fs, Weighting.Z, Response.FAST)
+    by_t = {round(r.elapsed_s, 1): r for r in readings}
+    loud, after = by_t[1.5], by_t[3.0]
+    assert loud.interval_lmax == pytest.approx(90.0, abs=0.1)
+    assert loud.interval_peak == pytest.approx(93.01, abs=0.05)
+    # 버스트가 끝나고 1초 뒤: 누적 최대는 유지, 구간 최대는 감쇠한 값
+    assert after.lmax == pytest.approx(90.0, abs=0.1)
+    assert after.interval_lmax < 60.0
+    assert after.interval_peak < 0.0  # 무음 구간 (바닥값)
+    assert after.peak == pytest.approx(93.01, abs=0.05)
+    # 구간 최소 ≤ 구간 최대, 구간 최대 ≤ 누적 최대
+    for r in readings:
+        assert r.interval_lmax <= r.lmax + 1e-9
+        if not math.isnan(r.interval_lmin):
+            assert r.interval_lmin <= r.interval_lmax + 1e-9
+
+
+def test_interval_max_matches_cumulative_max_when_rising() -> None:
+    fs = 48_000
+    x = np.linspace(0.0, 0.5, fs * 2, dtype=np.float32) * sine(1000.0, 0.0, 2.0, fs)
+    readings = _run(x, fs, Weighting.Z, Response.FAST)
+    # 신호가 단조 증가하면 각 구간의 최대 = 누적 최대
+    for r in readings[1:]:
+        assert r.interval_lmax == pytest.approx(r.lmax, abs=1e-9)
+        assert r.interval_peak == pytest.approx(r.peak, abs=1e-6)
 
 
 def test_reset_clears_statistics() -> None:

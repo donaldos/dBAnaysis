@@ -13,12 +13,12 @@ import logging
 import queue
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import sounddevice as sd
 
+from dbmeter.capture.devices import WASAPI, InputDeviceInfo
 from dbmeter.core.errors import AudioDeviceError
 from dbmeter.core.types import AudioBlock
 
@@ -29,14 +29,15 @@ _START_ATTEMPTS = 3
 _START_RETRY_DELAY_S = 0.5
 
 
-@dataclass(frozen=True, slots=True)
-class InputDeviceInfo:
-    index: int
-    name: str
-    host_api: str
-    max_input_channels: int
-    default_sample_rate: float
-    is_default: bool
+def _to_info(idx: int, dev: Any, host_apis: Any, default_in: int) -> InputDeviceInfo:
+    return InputDeviceInfo(
+        index=idx,
+        name=str(dev["name"]),
+        host_api=str(host_apis[int(dev["hostapi"])]["name"]),
+        max_input_channels=int(dev["max_input_channels"]),
+        default_sample_rate=float(dev["default_samplerate"]),
+        is_default=idx == default_in,
+    )
 
 
 def list_input_devices() -> list[InputDeviceInfo]:
@@ -47,21 +48,22 @@ def list_input_devices() -> list[InputDeviceInfo]:
         default_in = sd.default.device[0]
     except sd.PortAudioError as exc:
         raise AudioDeviceError(f"오디오 장치 목록을 읽을 수 없음: {exc}") from exc
-    result: list[InputDeviceInfo] = []
-    for idx, dev in enumerate(devices):
-        if int(dev["max_input_channels"]) <= 0:
-            continue
-        result.append(
-            InputDeviceInfo(
-                index=idx,
-                name=str(dev["name"]),
-                host_api=str(host_apis[int(dev["hostapi"])]["name"]),
-                max_input_channels=int(dev["max_input_channels"]),
-                default_sample_rate=float(dev["default_samplerate"]),
-                is_default=idx == default_in,
-            )
-        )
-    return result
+    return [
+        _to_info(idx, dev, host_apis, default_in)
+        for idx, dev in enumerate(devices)
+        if int(dev["max_input_channels"]) > 0
+    ]
+
+
+def resolve_input_device(device: int | str | None) -> InputDeviceInfo:
+    """설정값(번호·이름 일부·None=기본 장치)을 실제 입력 장치로 해석한다."""
+    try:
+        dev = sd.query_devices(device, "input")
+        host_apis = sd.query_hostapis()
+        default_in = sd.default.device[0]
+    except (sd.PortAudioError, ValueError) as exc:
+        raise AudioDeviceError(f"입력 장치를 찾을 수 없음 (device={device!r}): {exc}") from exc
+    return _to_info(int(dev["index"]), dev, host_apis, default_in)
 
 
 class SoundDeviceSource:
@@ -73,7 +75,10 @@ class SoundDeviceSource:
         sample_rate: int = 48_000,
         block_size: int = 1024,
         ring_blocks: int = 64,
+        *,
+        wasapi_exclusive: bool = False,
     ) -> None:
+        self._wasapi_exclusive = wasapi_exclusive
         self._device = device
         self._sample_rate = sample_rate
         self._block_size = block_size
@@ -117,6 +122,10 @@ class SoundDeviceSource:
         'Wait timed out'(PaErrorCode -9987)으로 실패하고 재시도하면 성공한다.
         장치 이름 오류(ValueError)는 재시도해도 소용없으므로 바로 실패한다.
         """
+        extra: dict[str, Any] = {}
+        if self._wasapi_exclusive and resolve_input_device(self._device).host_api == WASAPI:
+            # 단독 모드: Windows 오디오 엔진(시스템 효과·자동 게인)을 거치지 않는다
+            extra["extra_settings"] = sd.WasapiSettings(exclusive=True)
         last_exc: Exception | None = None
         for attempt in range(1, _START_ATTEMPTS + 1):
             stream = None
@@ -128,6 +137,7 @@ class SoundDeviceSource:
                     blocksize=self._block_size,
                     dtype="float32",
                     callback=self._callback,
+                    **extra,
                 )
                 stream.start()
                 return stream

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from dbmeter.core.types import AudioBlock, LevelReading
 
@@ -31,3 +31,12 @@ class Sink(Protocol):
     """LevelReading 소비자."""
 
     def on_reading(self, reading: LevelReading) -> None: ...
+
+
+@runtime_checkable
+class ClosableSink(Protocol):
+    """측정이 끝나면 close()를 호출받는 Sink (기록 마감 등)."""
+
+    def on_reading(self, reading: LevelReading) -> None: ...
+
+    def close(self) -> None: ...
