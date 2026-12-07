@@ -11,6 +11,23 @@ uv run dbmeter gui            # GUI
 uv run pytest                 # 테스트 (hardware 제외)
 ```
 
+## 아이콘으로 실행
+
+한 번 설치하면 이후에는 아이콘 더블클릭으로 GUI가 열린다. uv와 이 저장소가 PC에 있어야 하며,
+첫 실행은 `uv sync` 때문에 조금 오래 걸린다. 코드를 업데이트(`git pull`)해도 다시 설치할 필요 없다.
+
+| OS | 설치 (최초 1회) | 결과 |
+|---|---|---|
+| Windows | `powershell -ExecutionPolicy Bypass -File launchers\windows\install_shortcut.ps1` | 바탕화면·시작 메뉴에 `dbmeter` 바로가기 (콘솔 창 없음) |
+| macOS | `bash launchers/macos/install_app.sh` | `~/Applications/dbmeter.app` (Dock에 끌어다 두면 편함) |
+
+- 실행에 실패하면 오류 창에 로그 끝부분이 표시된다.
+  로그: Windows `%LOCALAPPDATA%\dbmeter\launcher.log`, macOS `~/Library/Logs/dbmeter-launcher.log`.
+- macOS는 처음 측정할 때 **dbmeter.app**의 마이크 권한을 묻는다. 거부했다면
+  시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 켠다.
+- macOS 앱은 저장소 위치와 uv 경로를 기억하므로, 저장소를 옮기면 설치 스크립트를 다시 실행한다.
+- 아이콘은 `uv run python scripts/make_icons.py`로 다시 만들 수 있다.
+
 ## 보정
 
 보정 전 기본 오프셋은 120 dB(디지털 RMS 1.0 = 120 dB SPL)이므로 표시값이 실제와 크게 다를 수 있다.

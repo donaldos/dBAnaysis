@@ -5,6 +5,7 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+*.vbs text eol=crlf
 
 # 기준 오디오·바이너리: 줄바꿈 변환·텍스트 diff 금지
 # (tests/data/*.wav는 정확도 회귀 기준이므로 바이트 단위로 보존해야 한다)
@@ -14,6 +15,7 @@
 *.png  binary
 *.jpg  binary
 *.ico  binary
+*.icns binary
 *.pdf  binary
 *.sqlite  binary
 *.sqlite3 binary

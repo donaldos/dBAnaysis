@@ -9,7 +9,9 @@ import logging
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from dbmeter.app.config import MeterSettings
@@ -28,6 +30,8 @@ from dbmeter.ui.qt.viewmodels.settings_viewmodel import SettingsViewModel
 from dbmeter.ui.qt.viewmodels.spectrum_viewmodel import SpectrogramViewModel, SpectrumViewModel
 
 logger = logging.getLogger(__name__)
+
+APP_ICON = Path(__file__).parent / "resources" / "dbmeter.png"  # scripts/make_icons.py로 생성
 
 
 def build_window(
@@ -89,6 +93,8 @@ def run_gui(services: AppServices, settings: MeterSettings, *, autostart: bool =
     app = QApplication.instance() or QApplication(sys.argv)
     assert isinstance(app, QApplication)
     app.setApplicationName("dbmeter")
+    if APP_ICON.is_file():
+        app.setWindowIcon(QIcon(str(APP_ICON)))
     try:
         services.repository.recover_unfinished(datetime.now(UTC))
     except Exception:
