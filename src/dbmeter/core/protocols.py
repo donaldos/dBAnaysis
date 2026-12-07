@@ -1,0 +1,33 @@
+"""파이프라인 역할 프로토콜: AudioSource → Stage* → Meter → Sink*."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Protocol
+
+from dbmeter.core.types import AudioBlock, LevelReading
+
+
+class AudioSource(Protocol):
+    """오디오 블록 공급자. 소스가 끝나거나 close()되면 blocks()가 종료된다."""
+
+    @property
+    def sample_rate(self) -> int: ...
+
+    def blocks(self) -> Iterator[AudioBlock]: ...
+
+    def close(self) -> None: ...
+
+
+class Stage(Protocol):
+    """샘플 영역 처리 단계. 블록 경계에서 상태를 보존해야 한다."""
+
+    def process(self, block: AudioBlock) -> AudioBlock: ...
+
+    def reset(self) -> None: ...
+
+
+class Sink(Protocol):
+    """LevelReading 소비자."""
+
+    def on_reading(self, reading: LevelReading) -> None: ...

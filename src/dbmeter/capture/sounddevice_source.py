@@ -1,0 +1,162 @@
+"""sounddevice(PortAudio) 마이크 입력 소스.
+
+실시간 경로 규칙(CLAUDE.md 3.1-4):
+  오디오 콜백은 미리 할당한 링 버퍼 슬롯에 샘플을 복사하고 슬롯 번호를 큐에 넣기만 한다.
+  콜백 안에서 배열 할당·I/O·로깅을 하지 않는다. 블록 시각(t0)은 콜백이 아니라 읽는 쪽에서
+  누적 샘플 수로 계산한다.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import sounddevice as sd
+
+from dbmeter.core.errors import AudioDeviceError
+from dbmeter.core.types import AudioBlock
+
+logger = logging.getLogger(__name__)
+
+_QUEUE_POLL_S = 0.2
+
+
+@dataclass(frozen=True, slots=True)
+class InputDeviceInfo:
+    index: int
+    name: str
+    host_api: str
+    max_input_channels: int
+    default_sample_rate: float
+    is_default: bool
+
+
+def list_input_devices() -> list[InputDeviceInfo]:
+    """입력 채널이 있는 오디오 장치 목록."""
+    try:
+        devices = sd.query_devices()
+        host_apis = sd.query_hostapis()
+        default_in = sd.default.device[0]
+    except sd.PortAudioError as exc:
+        raise AudioDeviceError(f"오디오 장치 목록을 읽을 수 없음: {exc}") from exc
+    result: list[InputDeviceInfo] = []
+    for idx, dev in enumerate(devices):
+        if int(dev["max_input_channels"]) <= 0:
+            continue
+        result.append(
+            InputDeviceInfo(
+                index=idx,
+                name=str(dev["name"]),
+                host_api=str(host_apis[int(dev["hostapi"])]["name"]),
+                max_input_channels=int(dev["max_input_channels"]),
+                default_sample_rate=float(dev["default_samplerate"]),
+                is_default=idx == default_in,
+            )
+        )
+    return result
+
+
+class SoundDeviceSource:
+    """마이크 입력 AudioSource (모노, float32)."""
+
+    def __init__(
+        self,
+        device: int | str | None = None,
+        sample_rate: int = 48_000,
+        block_size: int = 1024,
+        ring_blocks: int = 64,
+    ) -> None:
+        self._device = device
+        self._sample_rate = sample_rate
+        self._block_size = block_size
+        self._ring_blocks = ring_blocks
+        # 콜백이 쓰는 버퍼는 모두 미리 할당
+        self._ring = np.zeros((ring_blocks, block_size), dtype=np.float32)
+        self._frames = np.zeros(ring_blocks, dtype=np.int64)
+        self._write_slot = 0
+        self._slots: queue.SimpleQueue[int] = queue.SimpleQueue()
+        self._status_count = 0  # 콜백이 보고한 overflow 등 상태 플래그 횟수
+        self._overrun_count = 0  # 읽기 지연으로 덮어쓴 블록 수
+        self._closed = False
+
+    @property
+    def sample_rate(self) -> int:
+        return self._sample_rate
+
+    @property
+    def status_count(self) -> int:
+        return self._status_count
+
+    @property
+    def overrun_count(self) -> int:
+        return self._overrun_count
+
+    def _callback(self, indata: Any, frames: int, time_info: Any, status: Any) -> None:
+        # 실시간 경로: 할당·I/O·로깅·락 금지
+        if status:
+            self._status_count += 1
+        slot = self._write_slot
+        n = frames if frames < self._block_size else self._block_size
+        np.copyto(self._ring[slot, :n], indata[:n, 0])
+        self._frames[slot] = n
+        self._write_slot = (slot + 1) % self._ring_blocks
+        self._slots.put_nowait(slot)
+
+    def blocks(self) -> Iterator[AudioBlock]:
+        try:
+            stream = sd.InputStream(
+                device=self._device,
+                channels=1,
+                samplerate=self._sample_rate,
+                blocksize=self._block_size,
+                dtype="float32",
+                callback=self._callback,
+            )
+            stream.start()
+        except (sd.PortAudioError, ValueError) as exc:
+            raise AudioDeviceError(
+                f"입력 장치를 열 수 없음 (device={self._device!r}, {self._sample_rate} Hz): {exc}"
+            ) from exc
+
+        start_t = time.monotonic()
+        emitted = 0
+        try:
+            while not self._closed:
+                try:
+                    slot = self._slots.get(timeout=_QUEUE_POLL_S)
+                except queue.Empty:
+                    if not stream.active:
+                        raise AudioDeviceError("입력 스트림이 중단되었다") from None
+                    continue
+                backlog = self._slots.qsize()
+                if backlog >= self._ring_blocks - 1:
+                    # 링 버퍼가 한 바퀴 돌아 데이터가 덮어써졌을 수 있다: 밀린 블록을 버린다
+                    self._overrun_count += backlog
+                    logger.warning("처리 지연으로 오디오 블록 %d개를 버림", backlog)
+                    while True:
+                        try:
+                            slot = self._slots.get_nowait()
+                        except queue.Empty:
+                            break
+                n = int(self._frames[slot])
+                samples = self._ring[slot, :n].copy()
+                yield AudioBlock(
+                    samples=samples,
+                    sample_rate=self._sample_rate,
+                    t0=start_t + emitted / self._sample_rate,
+                )
+                emitted += n
+        finally:
+            try:
+                stream.stop()
+                stream.close()
+            except sd.PortAudioError:
+                logger.exception("입력 스트림 종료 중 오류")
+
+    def close(self) -> None:
+        self._closed = True

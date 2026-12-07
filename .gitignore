@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# 가상환경 (uv.lock, .python-version은 커밋한다)
+.venv/
+
+# 도구 캐시·리포트
+.mypy_cache/
+.dmypy.json
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# 환경 변수 (DBMETER_* 로컬 설정, 비밀값)
+.env
+.env.*
+
+# 로컬 측정 데이터 (세션 DB는 사용자 데이터 디렉터리에 저장. 실수로 생긴 사본 방지)
+*.sqlite
+*.sqlite3
+*.db
+
+# IDE
+.vscode/
+.idea/
+
+# Claude Code 개인 설정
+.claude/settings.local.json
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

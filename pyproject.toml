@@ -1,0 +1,76 @@
+[project]
+name = "dbmeter"
+version = "0.1.0"
+description = "보정 가능한 데스크톱 소음 측정기 (IEC 61672-1 Class 2 지향)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.14",
+    "sounddevice>=0.5",
+    "soundfile>=0.12",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "typer>=0.12",
+    "rich>=13.7",
+    "PySide6>=6.7",
+    "pyqtgraph>=0.13.7",
+]
+
+[project.scripts]
+dbmeter = "dbmeter.ui.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-qt>=4.4",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "scipy-stubs>=1.14",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dbmeter"]
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-m", "not hardware", "--strict-markers"]
+markers = [
+    "hardware: 실제 마이크(오디오 입력 장치)가 필요한 테스트",
+]
+qt_api = "pyside6"
+filterwarnings = [
+    # sounddevice 내부 구현(ndarray.shape 대입)의 NumPy 2.5 경고. 라이브러리 수정 시 제거
+    "ignore:Setting the shape on a NumPy array:DeprecationWarning:sounddevice",
+]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RUF", "NPY", "PT"]
+# 한국어 주석·docstring 허용 (CLAUDE.md 8절)
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# Qt 오버라이드 메서드는 camelCase
+"src/dbmeter/ui/qt/**" = ["N802"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["dbmeter"]
+
+[[tool.mypy.overrides]]
+module = ["sounddevice", "soundfile", "pyqtgraph", "pyqtgraph.*"]
+ignore_missing_imports = true
