@@ -1,12 +1,17 @@
 """Composition Root: 구체 클래스는 여기서만 생성·연결한다.
 
-데이터 흐름: AudioSource → LevelMeter(가중치·시간가중·보정·지표) → EventBus → Sink*
+데이터 흐름 (CLAUDE.md 3.4):
+  AudioSource ─┬→ LevelMeter(가중치·시간가중·보정·지표) → EventBus[LevelReading] → Sink*
+               ├→ SpectrumAnalyzer(FFT·옥타브)        → EventBus[SpectrumFrame] → SpectrumSink*
+               └→ NoiseDosimeter(A·Slow 노출량)       → EventBus[DoseReading]   → DoseSink*
+분석기 둘은 settings.analysis_enabled일 때만 붙는다.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from dbmeter.app.config import MeterSettings
@@ -15,10 +20,14 @@ from dbmeter.app.services import AppServices
 from dbmeter.calibration.profile import ProfileStore
 from dbmeter.capture.devices import InputDeviceInfo
 from dbmeter.core.events import EventBus
-from dbmeter.core.protocols import AudioSource, Sink
-from dbmeter.core.types import LevelReading, Response, Weighting
+from dbmeter.core.protocols import AudioSource, DoseSink, Sink, SpectrumSink
+from dbmeter.core.types import DoseReading, LevelReading, Response, SpectrumFrame, Weighting
+from dbmeter.dsp.dosimeter import NoiseDosimeter
 from dbmeter.dsp.metrics import LevelMeter
+from dbmeter.dsp.spectrum import SpectrumAnalyzer
 from dbmeter.storage.sqlite_repo import SqliteSessionRepository
+
+SpectrumFactory = Callable[[Weighting, Response, float], SpectrumAnalyzer]
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +45,28 @@ class MeasurementPipeline:
     reconfigure, offset)은 다음 블록 경계에서 처리 스레드가 적용한다.
     """
 
-    def __init__(self, source: AudioSource, meter: LevelMeter, bus: EventBus[LevelReading]) -> None:
+    def __init__(
+        self,
+        source: AudioSource,
+        meter: LevelMeter,
+        bus: EventBus[LevelReading],
+        *,
+        spectrum_factory: SpectrumFactory | None = None,
+        dosimeter: NoiseDosimeter | None = None,
+    ) -> None:
         self._source = source
         self._meter = meter
         self._bus = bus
+        # 주파수 분석기는 가중치·응답을 미터와 맞추므로 재설정 때 다시 만든다
+        self._spectrum_factory = spectrum_factory
+        self._spectrum = (
+            spectrum_factory(meter.weighting, meter.response, meter.offset_db)
+            if spectrum_factory is not None
+            else None
+        )
+        self._dosimeter = dosimeter
+        self.spectrum_bus = EventBus[SpectrumFrame]()
+        self.dose_bus = EventBus[DoseReading]()
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._pending_reset = False
@@ -54,8 +81,21 @@ class MeasurementPipeline:
     def meter(self) -> LevelMeter:
         return self._meter
 
+    @property
+    def spectrum(self) -> SpectrumAnalyzer | None:
+        return self._spectrum
+
+    @property
+    def dosimeter(self) -> NoiseDosimeter | None:
+        return self._dosimeter
+
     def add_sink(self, sink: Sink) -> None:
+        """판독값 구독. SpectrumSink·DoseSink도 구현했으면 해당 버스에도 구독한다."""
         self._bus.subscribe(sink.on_reading)
+        if isinstance(sink, SpectrumSink):
+            self.spectrum_bus.subscribe(sink.on_spectrum)
+        if isinstance(sink, DoseSink):
+            self.dose_bus.subscribe(sink.on_dose)
 
     # ---- 제어 (스레드 안전)
     def request_reset(self) -> None:
@@ -83,6 +123,12 @@ class MeasurementPipeline:
                 self._apply_pending()
                 for reading in self._meter.process(block):
                     self._bus.publish(reading)
+                if self._spectrum is not None:
+                    for frame in self._spectrum.process(block):
+                        self.spectrum_bus.publish(frame)
+                if self._dosimeter is not None:
+                    for dose in self._dosimeter.process(block):
+                        self.dose_bus.publish(dose)
         finally:
             self._source.close()
 
@@ -99,10 +145,23 @@ class MeasurementPipeline:
                 offset_db=self._meter.offset_db,
                 reading_interval_s=self._meter.reading_interval_s,
             )
+            if self._spectrum_factory is not None:
+                self._spectrum = self._spectrum_factory(
+                    reconf.weighting, reconf.response, self._meter.offset_db
+                )
+            # 도시미터는 A·Slow 고정이라 가중치·응답 변경과 무관하게 누적을 이어간다
         elif reset:
             self._meter.reset()
+            if self._spectrum is not None:
+                self._spectrum.reset()
+            if self._dosimeter is not None:
+                self._dosimeter.reset()
         if offset is not None:
             self._meter.offset_db = offset
+            if self._spectrum is not None:
+                self._spectrum.offset_db = offset
+            if self._dosimeter is not None:
+                self._dosimeter.offset_db = offset
 
 
 def create_source(settings: MeterSettings) -> AudioSource:
@@ -143,7 +202,29 @@ def create_pipeline(
         offset_db=settings.offset_db,
         reading_interval_s=settings.reading_interval_s,
     )
-    return MeasurementPipeline(src, meter, EventBus[LevelReading]())
+    if not settings.analysis_enabled:
+        return MeasurementPipeline(src, meter, EventBus[LevelReading]())
+
+    rate = src.sample_rate
+    corrections = dict(settings.band_corrections)
+
+    def spectrum_factory(w: Weighting, r: Response, offset_db: float) -> SpectrumAnalyzer:
+        return SpectrumAnalyzer(
+            rate,
+            w,
+            r,
+            offset_db=offset_db,
+            frame_interval_s=settings.reading_interval_s,
+            band_corrections=corrections,
+        )
+
+    return MeasurementPipeline(
+        src,
+        meter,
+        EventBus[LevelReading](),
+        spectrum_factory=spectrum_factory,
+        dosimeter=NoiseDosimeter(rate, offset_db=settings.offset_db),
+    )
 
 
 def create_services(paths: AppPaths | None = None) -> AppServices:

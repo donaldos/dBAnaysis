@@ -22,6 +22,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from dbmeter.app.alerts import AlertConfig, AlertEvent, LevelAlertMonitor
 from dbmeter.app.config import MeterSettings
 from dbmeter.app.services import AppServices, MeasurementSetup
 from dbmeter.app.session import LatestReadingSink, MeasurementSession
@@ -143,8 +144,40 @@ def _fmt(value: float) -> str:
     return "  --.-" if math.isnan(value) else f"{value:6.1f}"
 
 
+class _AlertState:
+    """CLI 임계치 알림. 판정은 처리 스레드에서, 표시·벨은 화면 루프에서 한다."""
+
+    def __init__(self, threshold_db: float, hold_s: float) -> None:
+        self._lock = threading.Lock()
+        self._pending: list[AlertEvent] = []
+        self.threshold_db = threshold_db
+        self.active = False
+        self.count = 0
+        self.monitor = LevelAlertMonitor(AlertConfig(True, threshold_db, hold_s), self._on_event)
+
+    def _on_event(self, event: AlertEvent) -> None:
+        with self._lock:
+            self._pending.append(event)
+
+    def drain(self) -> bool:
+        """새로 시작된 알림이 있으면 True (벨을 울린다)."""
+        with self._lock:
+            events, self._pending = self._pending, []
+        started = False
+        for e in events:
+            self.active = e.active
+            if e.active:
+                self.count += 1
+                started = True
+        return started
+
+
 def _render(
-    reading: LevelReading | None, settings: MeterSettings, calibrated: bool, silent: bool = False
+    reading: LevelReading | None,
+    settings: MeterSettings,
+    calibrated: bool,
+    silent: bool = False,
+    alert: _AlertState | None = None,
 ) -> Panel:
     title = "dbmeter" if calibrated else "dbmeter [yellow](미보정)[/yellow]"
     if reading is None:
@@ -180,7 +213,16 @@ def _render(
         _fmt(reading.peak),
         time.strftime("%H:%M:%S", time.gmtime(reading.elapsed_s)),
     )
-    return Panel(Group(big, table, warning), title=title, subtitle="Ctrl+C 로 종료")
+    table.add_row(*(Text(n, style="dim") for n in ("L10", "L50", "L90", "", "")))
+    table.add_row(_fmt(reading.l10), _fmt(reading.l50), _fmt(reading.l90), "", "")
+    parts: list[Any] = [big, table, warning]
+    if alert is not None:
+        if alert.active:
+            msg = f"⚠ 임계치 {alert.threshold_db:.1f} dB 초과"
+            parts.append(Text(msg, style="bold white on red"))
+        elif alert.count:
+            parts.append(Text(f"알림 {alert.count}회 (임계치 {alert.threshold_db:.1f} dB)", "dim"))
+    return Panel(Group(*parts), title=title, subtitle="Ctrl+C 로 종료")
 
 
 def _run_live(
@@ -189,22 +231,26 @@ def _run_live(
     sinks: list[Any],
     duration_s: float | None,
     sink: LatestReadingSink,
+    alert: _AlertState | None = None,
 ) -> MeasurementSession:
     silent = threading.Event()
     watch = services.input_check_sinks(setup, lambda s: silent.set() if s else silent.clear())
+    extra = [alert.monitor] if alert is not None else []
     session = MeasurementSession()
-    session.start(setup.settings, [sink, *watch, *sinks])
+    session.start(setup.settings, [sink, *watch, *extra, *sinks])
     period_s = 1.0 / setup.settings.ui_refresh_hz
     started = time.monotonic()
 
     def panel() -> Panel:
-        return _render(sink.latest, setup.settings, setup.calibrated, silent.is_set())
+        return _render(sink.latest, setup.settings, setup.calibrated, silent.is_set(), alert)
 
     try:
         with Live(panel(), console=console, auto_refresh=False) as live:
             while session.running:
                 if duration_s is not None and time.monotonic() - started >= duration_s:
                     break
+                if alert is not None and alert.drain():
+                    console.bell()
                 live.update(panel(), refresh=True)
                 time.sleep(period_s)
             live.update(panel(), refresh=True)
@@ -257,6 +303,13 @@ def measure(
     duration_s: Annotated[
         float | None, typer.Option("--duration", "-t", help="측정 시간(s). 생략 시 Ctrl+C까지")
     ] = None,
+    alert_db: Annotated[
+        float | None,
+        typer.Option("--alert-db", help="순간 레벨이 이 값(dB)을 넘으면 경고 표시와 벨"),
+    ] = None,
+    alert_hold_s: Annotated[
+        float, typer.Option("--alert-hold", help="알림 전 초과 유지 시간(s)", min=0.0)
+    ] = 1.0,
 ) -> None:
     """터미널에서 실시간 측정한다. 세션은 기본적으로 저장된다."""
     services = _services()
@@ -268,12 +321,15 @@ def measure(
 
     finished: list[int] = []
     sink = LatestReadingSink()
+    alert = _AlertState(alert_db, alert_hold_s) if alert_db is not None else None
     session = _run_live(
-        services, setup, services.recording_sinks(setup, finished.append), duration_s, sink
+        services, setup, services.recording_sinks(setup, finished.append), duration_s, sink, alert
     )
     if session.error is not None:
         console.print(f"[red]측정 오류: {session.error}[/red]")
         raise typer.Exit(1)
+    if alert is not None:
+        console.print(f"임계치 {alert.threshold_db:.1f} dB 알림: {alert.count}회")
     if finished:
         console.print(f"[dim]세션 저장: #{', #'.join(map(str, finished))}[/dim]")
 
@@ -512,6 +568,14 @@ def sessions_show(session_id: int) -> None:
             f"길이 {st.duration_s:.1f} s, Leq {_fmt(st.leq)}, Lmax {_fmt(st.lmax)}, "
             f"Lmin {_fmt(st.lmin)}, Peak {_fmt(st.peak)}"
         )
+    from dbmeter.dsp.statistics import EXCEEDANCE_PERCENTS, percentile_level
+
+    leq = [s.leq for s in services.repository.get_summaries(session_id)]
+    if leq:
+        ln = ", ".join(
+            f"L{n} {_fmt(percentile_level(leq, n)).strip()}" for n in EXCEEDANCE_PERCENTS
+        )
+        console.print(f"통계 (1초 Leq {len(leq)}개): {ln}")
 
 
 @sessions_app.command("export")

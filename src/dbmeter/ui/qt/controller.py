@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QObject, Signal
 
@@ -28,7 +29,7 @@ from dbmeter.calibration.profile import (
 )
 from dbmeter.capture.devices import InputDeviceInfo
 from dbmeter.core.errors import DbMeterError
-from dbmeter.core.types import LevelReading, Response, Weighting
+from dbmeter.core.types import DoseReading, LevelReading, Response, SpectrumFrame, Weighting
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,9 @@ class AppController(QObject):
     calibration_finished = Signal(object)  # AutoCalibrationResult
     settings_changed = Signal(object)  # MeterSettings
     input_silent = Signal(bool)  # 마이크 입력이 완전히 0 (권한 차단 등)
+    spectrum = Signal(object)  # SpectrumFrame
+    dose = Signal(object)  # DoseReading
+    measurement_reset = Signal()  # 사용자가 리셋함 (측정 시작은 running_changed(True))
     _session_ended = Signal(int)  # 내부: 처리 스레드 종료 (세션 세대 번호)
 
     def __init__(
@@ -106,6 +110,12 @@ class AppController(QObject):
     def on_reading(self, reading: LevelReading) -> None:
         self.reading.emit(reading)
 
+    def on_spectrum(self, frame: SpectrumFrame) -> None:
+        self.spectrum.emit(frame)
+
+    def on_dose(self, reading: DoseReading) -> None:
+        self.dose.emit(reading)
+
     def _emit_error(self, exc: BaseException) -> None:
         self.error.emit(str(exc) or type(exc).__name__)
 
@@ -136,7 +146,8 @@ class AppController(QObject):
         generation = self._generation
         try:
             self._session.start(
-                setup.settings,
+                # 화면 측정에서만 주파수 분석·도시미터를 붙인다 (보정 측정·CLI는 끔)
+                setup.settings.model_copy(update={"analysis_enabled": True}),
                 sinks,
                 on_error=self._emit_error,
                 on_finished=lambda: self._session_ended.emit(generation),
@@ -156,6 +167,7 @@ class AppController(QObject):
 
     def reset(self) -> None:
         self._session.reset()
+        self.measurement_reset.emit()
 
     def reconfigure(self, weighting: Weighting, response: Response) -> None:
         self._run_weighting, self._run_response = weighting, response
@@ -268,6 +280,13 @@ class AppController(QObject):
         elif any(getattr(old, f) != getattr(new, f) for f in _RESTART_FIELDS):
             self.refresh_setup()
         self.settings_changed.emit(new)
+
+    def set_preferences(self, **updates: Any) -> None:
+        """측정에 영향 없는 화면 선택값(옥타브 표시, 노출 기준, 알림 등)을 바로 저장한다."""
+        if all(getattr(self._settings, k) == v for k, v in updates.items()):
+            return
+        self._settings = self._settings.model_copy(update=updates)
+        self._services.save_settings(self._settings)
 
     # ------------------------------------------------------------ 내부
     def _require_device_setup(self) -> MeasurementSetup:

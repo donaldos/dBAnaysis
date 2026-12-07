@@ -42,10 +42,30 @@ uv run dbmeter calibrate reset               # 현재 장치 보정 삭제
 
 ```bash
 uv run dbmeter sessions list
-uv run dbmeter sessions show 3
+uv run dbmeter sessions show 3                   # L10/L50/L90 포함
 uv run dbmeter sessions export 3 out.csv
 uv run dbmeter sessions delete 3
 ```
+
+## 분석 기능
+
+| 기능 | 위치 | 내용 |
+|---|---|---|
+| Impulse 응답 | 측정 탭 / `-r impulse` | IEC 60651 Impulse: 상승 35 ms, 하강 1.5 s(2.9 dB/s) |
+| L10 / L50 / L90 | 측정 탭·CLI·기록 | 측정 시작 후 완료된 1초 Leq 기준 (nearest-rank) |
+| 스펙트럼 | 스펙트럼 탭 | IEC 61260-1 1/3·1/1 옥타브(Butterworth 6차, 순간·Leq), FFT(8192점 Hann), 지배 주파수 |
+| 스펙트로그램 | 스펙트로그램 탭 | 최근 30초, 로그 주파수 192칸 |
+| 도시미터 | 도시미터 탭 | NIOSH REL(85 dBA, 3 dB)·OSHA(90 dBA, 5 dB) 노출량·TWA·8시간 예상·남은 시간. 측정 설정과 무관하게 A 가중·Slow |
+| 임계치 알림 | 알림 탭 / `--alert-db` | 순간 레벨이 임계치를 유지 시간 이상 넘으면 배너·소리, 1 dB 아래로 내려가면 해제 |
+
+```bash
+uv run dbmeter cli -r impulse
+uv run dbmeter cli --alert-db 85 --alert-hold 1    # 85 dB를 1초 이상 넘으면 경고·벨
+```
+
+- 보정 프로필의 `band_corrections`(공칭 중심 주파수 문자열 → dB, 예: `{"1000": -0.5, "8000": 1.2}`)는
+  옥타브 밴드·FFT 표시에 적용된다. 1/3 밴드에 값이 없으면 그 밴드를 포함하는 1/1 옥타브 값을 쓴다.
+- 도시미터 값은 참고용 추정치다. 법적 노출 평가에는 인증된 개인 소음 노출계를 쓴다.
 
 ## 데이터 위치
 

@@ -84,9 +84,12 @@ QLabel#cardValue {{ font-size: 26px; font-weight: 600; background: transparent; 
 QLabel#bigValue {{ font-size: 72px; font-weight: 700; }}
 QLabel#unit {{ color: {p.text_dim}; font-size: 18px; }}
 QLabel#hold {{ color: {p.accent}; font-size: 15px; }}
+QLabel#danger {{ color: {p.zones[Zone.DANGER]}; font-size: 15px; font-weight: 700; }}
 QLabel#dim {{ color: {p.text_dim}; background: transparent; }}
 QFrame#banner {{ background: {p.warn_bg}; border-radius: 8px; }}
 QFrame#banner QLabel {{ color: {p.warn_text}; background: transparent; }}
+QFrame#alert {{ background: {p.zones[Zone.DANGER]}; border-radius: 8px; }}
+QFrame#alert QLabel {{ color: #ffffff; font-weight: 700; background: transparent; }}
 QPushButton {{
     background: {p.surface}; border: 1px solid {p.track};
     border-radius: 6px; padding: 6px 14px;

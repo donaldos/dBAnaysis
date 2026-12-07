@@ -11,7 +11,7 @@ import soundfile as sf
 from dbmeter.app.config import MeterSettings
 from dbmeter.app.pipeline import create_pipeline
 from dbmeter.capture.synthetic_source import SyntheticSource, sine
-from dbmeter.core.types import LevelReading, Response, Weighting
+from dbmeter.core.types import DoseReading, LevelReading, Response, SpectrumFrame, Weighting
 from tests.conftest import REF_LEVEL_DB, TEST_OFFSET_DB
 
 
@@ -59,6 +59,44 @@ def test_reconfigure_and_reset_apply_at_block_boundary() -> None:
     pipe.run()
     assert sink.readings[0].weighting is Weighting.C
     assert sink.readings[0].response is Response.SLOW
+
+
+class AnalysisSink(CollectSink):
+    def __init__(self) -> None:
+        super().__init__()
+        self.frames: list[SpectrumFrame] = []
+        self.doses: list[DoseReading] = []
+
+    def on_spectrum(self, frame: SpectrumFrame) -> None:
+        self.frames.append(frame)
+
+    def on_dose(self, reading: DoseReading) -> None:
+        self.doses.append(reading)
+
+
+def test_analysis_only_when_enabled() -> None:
+    fs = 48_000
+    x = sine(1000.0, REF_LEVEL_DB, 3.0, fs)
+    plain = create_pipeline(_settings(), source=SyntheticSource(x, fs, 1024))
+    assert plain.spectrum is None
+    assert plain.dosimeter is None
+
+    pipe = create_pipeline(
+        _settings(analysis_enabled=True, band_corrections={"1000": 1.5}),
+        source=SyntheticSource(x, fs, 1024),
+    )
+    sink = AnalysisSink()
+    pipe.add_sink(sink)
+    pipe.request_reconfigure(Weighting.A, Response.FAST)
+    pipe.run()
+    assert len(sink.frames) == 30  # 판독 주기와 같은 0.1 s
+    assert len(sink.doses) == 3  # 1 s 주기
+    last = sink.frames[-1]
+    assert last.weighting is Weighting.A
+    k = last.third_nominal_hz.index(1000.0)
+    assert last.third_db[k] == pytest.approx(94.0 + 1.5, abs=0.2)  # 밴드 보정 적용
+    # 도시미터는 A·Slow 고정, 밴드 보정 없이 전체 레벨
+    assert sink.doses[-1].laeq_db == pytest.approx(94.0, abs=0.3)
 
 
 def test_stop_from_other_thread() -> None:

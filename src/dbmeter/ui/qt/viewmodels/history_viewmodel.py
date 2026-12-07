@@ -8,6 +8,7 @@ import numpy as np
 import numpy.typing as npt
 from PySide6.QtCore import QObject, Signal, Slot
 
+from dbmeter.dsp.statistics import EXCEEDANCE_PERCENTS, percentile_level
 from dbmeter.storage.export import default_filename, export_csv
 from dbmeter.storage.models import SecondSummary, SessionRecord
 from dbmeter.storage.repository import SessionRepository
@@ -49,6 +50,12 @@ class HistoryViewModel(QObject):
         leq = np.array([r.leq for r in self._summaries], dtype=np.float64)
         lmax = np.array([r.lmax for r in self._summaries], dtype=np.float64)
         return x, leq, lmax
+
+    def exceedance_levels(self) -> tuple[float, float, float]:
+        """선택한 세션의 (L10, L50, L90): 저장된 1초 Leq 기준 (측정 화면과 같은 정의)."""
+        leq = [r.leq for r in self._summaries]
+        l10, l50, l90 = (percentile_level(leq, n) for n in EXCEEDANCE_PERCENTS)
+        return l10, l50, l90
 
     def suggested_filename(self) -> str:
         return default_filename(self._selected) if self._selected is not None else "dbmeter.csv"

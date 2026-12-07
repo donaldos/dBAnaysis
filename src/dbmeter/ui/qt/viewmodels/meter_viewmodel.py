@@ -267,6 +267,18 @@ class MeterViewModel(QObject):
         return self._display(self._latest.peak if self._latest else math.nan)
 
     @property
+    def l10(self) -> float:
+        return self._display(self._latest.l10 if self._latest else math.nan)
+
+    @property
+    def l50(self) -> float:
+        return self._display(self._latest.l50 if self._latest else math.nan)
+
+    @property
+    def l90(self) -> float:
+        return self._display(self._latest.l90 if self._latest else math.nan)
+
+    @property
     def held(self) -> float:
         return self._display(self._held_db) if self._peak_hold else math.nan
 

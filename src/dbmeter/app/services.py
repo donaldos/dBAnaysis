@@ -70,9 +70,14 @@ class AppServices:
             info = self.device_resolver(settings.device)
             profile = self.profiles.load(info.device_id, settings.sample_rate)
             effective = (
-                settings.model_copy(update={"offset_db": profile.offset_db})
+                settings.model_copy(
+                    update={
+                        "offset_db": profile.offset_db,
+                        "band_corrections": dict(profile.band_corrections),
+                    }
+                )
                 if profile is not None
-                else settings
+                else settings.model_copy(update={"band_corrections": {}})
             )
             return MeasurementSetup(
                 settings=effective,

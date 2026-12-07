@@ -23,13 +23,13 @@ from dbmeter.capture.devices import current_platform
 from dbmeter.core.types import Response, Weighting
 from dbmeter.ui.i18n import tr
 from dbmeter.ui.qt import theme
+from dbmeter.ui.qt.viewmodels.alert_viewmodel import AlertViewModel
 from dbmeter.ui.qt.viewmodels.meter_viewmodel import CHART_WINDOWS_S, MeterViewModel
 from dbmeter.ui.qt.widgets.chart import LevelChart
 from dbmeter.ui.qt.widgets.gauge import GaugeWidget
 from dbmeter.ui.qt.widgets.stat_card import StatCard
 
-# Impulse는 Phase 3
-UI_RESPONSES = (Response.FAST, Response.SLOW)
+UI_RESPONSES = (Response.FAST, Response.SLOW, Response.IMPULSE)
 
 
 class Banner(QFrame):
@@ -56,11 +56,19 @@ class Banner(QFrame):
 class MeterPage(QWidget):
     calibrate_requested = Signal()
 
-    def __init__(self, vm: MeterViewModel, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        vm: MeterViewModel,
+        alert_vm: AlertViewModel | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._vm = vm
+        self._alert_vm = alert_vm
 
         # ---- 경고 배너
+        self.alert_banner = Banner()
+        self.alert_banner.setObjectName("alert")
         self.calibration_banner = Banner(tr("meter.go_calibrate"))
         assert self.calibration_banner.button is not None
         self.calibration_banner.button.clicked.connect(self.calibrate_requested)
@@ -140,14 +148,17 @@ class MeterPage(QWidget):
             "leq": StatCard("Leq"),
             "lmax": StatCard("Max"),
             "lmin": StatCard("Min"),
+            "l10": StatCard("L10"),
+            "l50": StatCard("L50"),
+            "l90": StatCard("L90"),
             "peak": StatCard("Peak (Z)"),
         }
         self.elapsed_card = StatCard(tr("meter.elapsed"))
         grid = QGridLayout()
         grid.setSpacing(10)
         for i, card in enumerate(self.cards.values()):
-            grid.addWidget(card, i // 2, i % 2)
-        grid.addWidget(self.elapsed_card, 2, 0, 1, 2)
+            grid.addWidget(card, i // 3, i % 3)
+        grid.addWidget(self.elapsed_card, 2, 1, 1, 2)
         grid.setRowStretch(3, 1)
 
         top = QHBoxLayout()
@@ -157,6 +168,7 @@ class MeterPage(QWidget):
         self.chart = LevelChart(vm)
 
         root = QVBoxLayout(self)
+        root.addWidget(self.alert_banner)
         root.addWidget(self.silent_banner)
         root.addWidget(self.calibration_banner)
         root.addWidget(self.os_banner)
@@ -165,6 +177,8 @@ class MeterPage(QWidget):
         root.addWidget(self.chart, 2)
 
         vm.changed.connect(self.refresh)
+        if alert_vm is not None:
+            alert_vm.changed.connect(self.refresh)
         self.refresh()
 
     def apply_style(self, settings: MeterSettings) -> None:
@@ -185,6 +199,12 @@ class MeterPage(QWidget):
         self.start_button.setText(tr("meter.stop") if vm.running else tr("meter.start"))
         self.calibration_banner.show_text(tr("meter.uncalibrated") if vm.needs_calibration else "")
         self.os_banner.show_text(vm.os_warning)
+        alert = self._alert_vm
+        self.alert_banner.show_text(
+            tr("alert.banner", level=vm.spl, thr=alert.config.threshold_db)
+            if alert is not None and alert.active and vm.running
+            else ""
+        )
         self.silent_banner.show_text(
             tr("meter.silent", hint=tr(f"perm.{current_platform().value}"))
             if vm.input_silent

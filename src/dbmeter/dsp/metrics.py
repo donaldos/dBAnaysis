@@ -1,7 +1,9 @@
-"""레벨 미터: 주파수 가중 → 시간 가중 → 보정 오프셋 → SPL·Leq·Lmax·Lmin·Peak.
+"""레벨 미터: 주파수 가중 → 시간 가중(Fast/Slow/Impulse) → 보정 오프셋 →
+SPL·Leq·Lmax·Lmin·Peak·L10/L50/L90.
 
 모든 누적값은 선형(디지털 단위의 제곱)으로 보관하고, 출력할 때만 dB로 바꾼 뒤
 보정 오프셋(offset_db)을 더한다. 따라서 오프셋을 바꿔도 누적 상태를 리셋할 필요가 없다.
+LN은 측정 시작 후 완료된 1초 Leq(dBFS) 히스토그램에서 구하고 출력할 때 오프셋을 더한다.
 
 판독값(LevelReading)은 블록 크기와 무관하게 reading_interval_s마다 샘플 경계에서 발행한다.
 """
@@ -15,7 +17,8 @@ import numpy as np
 import numpy.typing as npt
 
 from dbmeter.core.types import POWER_FLOOR, AudioBlock, LevelReading, Response, Weighting
-from dbmeter.dsp.time_weighting import ExponentialTimeWeighting
+from dbmeter.dsp.statistics import StatisticalLevels
+from dbmeter.dsp.time_weighting import create_time_weighting
 from dbmeter.dsp.weighting import WeightingFilter
 
 # Lmin 워밍업: 지수 평균이 0에서 출발하므로 5τ 이전 값은 Lmin에서 제외한다
@@ -88,7 +91,8 @@ class LevelMeter:
         self.offset_db = offset_db
         self.reading_interval_s = reading_interval_s
         self._weighting_filter = WeightingFilter(weighting, sample_rate)
-        self._time_weighting = ExponentialTimeWeighting(response, sample_rate)
+        self._time_weighting = create_time_weighting(response, sample_rate)
+        self._stats = StatisticalLevels(sample_rate)
         self._interval_samples = max(1, round(reading_interval_s * sample_rate))
         self._warmup_samples = round(WARMUP_TAUS * self._time_weighting.tau_s * sample_rate)
         self.reset()
@@ -97,6 +101,7 @@ class LevelMeter:
         """필터 상태와 누적 통계를 모두 초기화한다."""
         self._weighting_filter.reset()
         self._time_weighting.reset()
+        self._stats.reset()
         self._n_total = 0
         self._sum_sq = 0.0
         self._max_ms = 0.0
@@ -156,9 +161,18 @@ class LevelMeter:
             abs_raw, ends, self._iv_max_abs, _seg_max, max, 0.0
         )
 
+        # 1초 레벨: 판독 시점까지 끝난 1초 구간만 통계에 넣는다 (블록 크기와 무관)
+        sec_levels, sec_ends = self._stats.split(squared)
+        sec_done = 0
+
         off = self.offset_db
         readings: list[LevelReading] = []
         for k, (count, i) in enumerate(zip(counts, ends, strict=True)):
+            upto = int(np.searchsorted(sec_ends, i, side="right"))
+            if upto > sec_done:
+                self._stats.add(sec_levels[sec_done:upto])
+                sec_done = upto
+            l10, l50, l90 = self._stats.levels(off)
             min_ms = float(run_min[i])
             readings.append(
                 LevelReading(
@@ -177,8 +191,12 @@ class LevelMeter:
                     if math.isfinite(iv_min[k])
                     else math.nan,
                     interval_peak=power_db(iv_abs[k] ** 2, off),
+                    l10=l10,
+                    l50=l50,
+                    l90=l90,
                 )
             )
+        self._stats.add(sec_levels[sec_done:])
         if counts:
             self._next_reading_at = counts[-1] + self._interval_samples
 

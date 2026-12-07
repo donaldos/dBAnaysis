@@ -15,13 +15,29 @@ from dbmeter.ui.qt.viewmodels.meter_viewmodel import MeterViewModel, Zone
 Y_MAX_DB = 120.0
 
 
+def style_plot(plot: pg.PlotWidget) -> None:
+    """현재 테마 색으로 배경·축·격자를 칠한다."""
+    pal = theme.current()
+    plot.setBackground(pal.bg)
+    plot.showGrid(x=True, y=True, alpha=0.15)
+    for axis in ("left", "bottom"):
+        ax = plot.getAxis(axis)
+        ax.setPen(pg.mkPen(pal.text_dim))
+        ax.setTextPen(pg.mkPen(pal.text_dim))
+
+
+def new_plot() -> pg.PlotWidget:
+    plot = pg.PlotWidget()
+    plot.setMenuEnabled(False)
+    plot.setMouseEnabled(x=False, y=False)
+    plot.hideButtons()
+    return plot
+
+
 class _BaseChart(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._plot = pg.PlotWidget()
-        self._plot.setMenuEnabled(False)
-        self._plot.setMouseEnabled(x=False, y=False)
-        self._plot.hideButtons()
+        self._plot = new_plot()
         self._plot.setLabel("left", "dB")
         self._zone_lines: list[pg.InfiniteLine] = []
         layout = QVBoxLayout(self)
@@ -31,12 +47,7 @@ class _BaseChart(QWidget):
     def apply_style(self, settings: MeterSettings) -> None:
         """테마·색 구간·표시 하한이 바뀌면 호출한다."""
         pal = theme.current()
-        self._plot.setBackground(pal.bg)
-        self._plot.showGrid(x=True, y=True, alpha=0.15)
-        for axis in ("left", "bottom"):
-            ax = self._plot.getAxis(axis)
-            ax.setPen(pg.mkPen(pal.text_dim))
-            ax.setTextPen(pg.mkPen(pal.text_dim))
+        style_plot(self._plot)
         for line in self._zone_lines:
             self._plot.removeItem(line)
         self._zone_lines = []

@@ -97,6 +97,18 @@ def test_prepare_applies_profile(services: AppServices) -> None:
     assert not services.prepare(settings).calibrated
 
 
+def test_prepare_copies_band_corrections(services: AppServices) -> None:
+    settings = MeterSettings(band_corrections={"500": 9.0})  # 이전 장치의 값이 남아 있어도
+    setup = services.prepare(settings)
+    assert setup.settings.band_corrections == {}  # 프로필이 없으면 비운다
+
+    ref = CalibrationReference(kind=ReferenceKind.CALIBRATOR, level_db=94.0)
+    profile = services.save_calibration(setup, 121.0, ref)
+    services.profiles.save(profile.model_copy(update={"band_corrections": {"1000": -0.7}}))
+    setup2 = services.prepare(settings)
+    assert setup2.settings.band_corrections == {"1000": -0.7}
+
+
 def test_new_device_detection(services: AppServices) -> None:
     settings = MeterSettings()
     setup = services.prepare(settings)

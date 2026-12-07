@@ -21,7 +21,7 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
-from dbmeter.core.types import SUPPORTED_SAMPLE_RATES_HZ, Response, Weighting
+from dbmeter.core.types import SUPPORTED_SAMPLE_RATES_HZ, DoseStandard, Response, Weighting
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,12 @@ PERSISTED_FIELDS: frozenset[str] = frozenset(
         "zone_warn_db",
         "zone_danger_db",
         "last_device_id",
+        "octave_fraction",
+        "dose_standard",
+        "alert_enabled",
+        "alert_threshold_db",
+        "alert_hold_s",
+        "alert_sound",
     }
 )
 
@@ -84,6 +90,18 @@ class MeterSettings(BaseSettings):
     # 저장
     record_sessions: bool = True
 
+    # 분석 (Phase 3)
+    # 실행 중 값: 주파수 분석·도시미터를 파이프라인에 붙일지 (GUI 측정에서 켬, 저장 안 함)
+    analysis_enabled: bool = False
+    # 실행 중 값: 보정 프로필의 옥타브 밴드 보정 (공칭 주파수 문자열 → dB, 스펙트럼에만 적용)
+    band_corrections: dict[str, float] = Field(default_factory=dict)
+    octave_fraction: int = 3  # 1: 1/1 옥타브, 3: 1/3 옥타브 표시
+    dose_standard: DoseStandard = DoseStandard.NIOSH
+    alert_enabled: bool = False
+    alert_threshold_db: float = Field(default=85.0, ge=0.0, le=200.0)
+    alert_hold_s: float = Field(default=1.0, ge=0.0, le=60.0)
+    alert_sound: bool = True
+
     # 표시
     theme: ThemeName = ThemeName.DARK
     language: Language = Language.KO
@@ -98,6 +116,13 @@ class MeterSettings(BaseSettings):
     def _check_sample_rate(cls, v: int) -> int:
         if v not in SUPPORTED_SAMPLE_RATES_HZ:
             raise ValueError(f"지원 샘플레이트: {SUPPORTED_SAMPLE_RATES_HZ}")
+        return v
+
+    @field_validator("octave_fraction")
+    @classmethod
+    def _check_octave_fraction(cls, v: int) -> int:
+        if v not in (1, 3):
+            raise ValueError("octave_fraction은 1 또는 3")
         return v
 
     @model_validator(mode="after")

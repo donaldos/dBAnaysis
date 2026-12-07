@@ -1,11 +1,11 @@
-"""파이프라인 역할 프로토콜: AudioSource → Stage* → Meter → Sink*."""
+"""파이프라인 역할 프로토콜: AudioSource → Stage* → Meter·Analyzer → Sink*."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from typing import Protocol, runtime_checkable
 
-from dbmeter.core.types import AudioBlock, LevelReading
+from dbmeter.core.types import AudioBlock, DoseReading, LevelReading, SpectrumFrame
 
 
 class AudioSource(Protocol):
@@ -31,6 +31,20 @@ class Sink(Protocol):
     """LevelReading 소비자."""
 
     def on_reading(self, reading: LevelReading) -> None: ...
+
+
+@runtime_checkable
+class SpectrumSink(Protocol):
+    """SpectrumFrame 소비자 (주파수 분석을 켠 파이프라인에서만 호출)."""
+
+    def on_spectrum(self, frame: SpectrumFrame) -> None: ...
+
+
+@runtime_checkable
+class DoseSink(Protocol):
+    """DoseReading 소비자 (주파수 분석을 켠 파이프라인에서만 호출)."""
+
+    def on_dose(self, reading: DoseReading) -> None: ...
 
 
 @runtime_checkable

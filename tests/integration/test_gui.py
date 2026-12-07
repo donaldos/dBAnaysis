@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -221,6 +222,63 @@ def test_theme_sets_application_palette(short_window: MainWindow) -> None:
         assert isinstance(app, QApplication)
         assert app.palette().color(QPalette.ColorRole.Window).name() == pal.bg
         assert app.property("dbmeterFusionStyle")
+
+
+def test_analysis_tabs_and_alert_from_gui(
+    qtbot: QtBot, services: AppServices, asked: list[str]
+) -> None:
+    """91 dB 톤 + 임계치 85 dB → 스펙트럼·스펙트로그램·도시미터 데이터, 알림 배너와 소리."""
+    settings = services.load_settings().model_copy(
+        update={"alert_enabled": True, "alert_threshold_db": 85.0, "alert_hold_s": 0.5}
+    )
+    beeps: list[int] = []
+
+    def realtime(s: MeterSettings) -> MeasurementPipeline:
+        x = sine(1000.0, TONE_DBFS, 30.0, s.sample_rate)
+        return create_pipeline(s, SyntheticSource(x, s.sample_rate, 1024, realtime=True))
+
+    w = build_window(
+        services,
+        settings,
+        pipeline_factory=realtime,
+        device_lister=lambda: [MIC],
+        ask=lambda *_: False,  # type: ignore[arg-type]
+        beep=lambda: beeps.append(1),
+    )
+    qtbot.addWidget(w)
+    w.show()
+    try:
+        alert = w.vms.alert
+        assert w.meter_page.alert_banner.isHidden()
+        with qtbot.waitSignal(alert.alert_started, timeout=10_000):
+            w.meter_vm.start()
+        assert beeps == [1]
+        qtbot.waitUntil(lambda: not w.meter_page.alert_banner.isHidden(), timeout=5_000)
+        qtbot.waitUntil(lambda: w.vms.dosimeter.result is not None, timeout=10_000)
+        qtbot.waitUntil(lambda: w.vms.spectrogram.frames > 5, timeout=5_000)
+
+        spec = w.vms.spectrum
+        assert spec.frame is not None
+        f, _ = spec.dominant
+        assert f == pytest.approx(1000.0, rel=0.01)
+        nominal, values = spec.band_data()
+        assert values[nominal.index(1000.0)] == pytest.approx(91.0, abs=0.5)
+        r = w.vms.dosimeter.result
+        assert r is not None
+        assert r.dose_pct > 0
+        for page in (w.spectrum_page, w.spectrogram_page, w.dosimeter_page, w.alert_page):
+            w.tabs.setCurrentWidget(page)
+            assert not w.grab().isNull()
+
+        # 리셋하면 분석 화면도 비운다
+        w.meter_vm.reset()
+        assert w.vms.spectrogram.frames == 0
+        w.meter_vm.stop()
+        assert not alert.active
+        assert alert.log
+        assert not math.isnan(alert.log[0].duration_s)
+    finally:
+        w.close()
 
 
 def test_all_tabs_render(qtbot: QtBot, short_window: MainWindow) -> None:

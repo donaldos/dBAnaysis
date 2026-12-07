@@ -79,6 +79,7 @@ class HistoryPage(QWidget):
         self.detail_label.setWordWrap(True)
         self.cards = {k: StatCard(k.capitalize() if k != "leq" else "Leq")
                       for k in ("leq", "lmax", "lmin", "peak")}  # fmt: skip
+        self.cards.update({k: StatCard(k.upper()) for k in ("l10", "l50", "l90")})
         cards = QHBoxLayout()
         for c in self.cards.values():
             cards.addWidget(c)
@@ -136,8 +137,10 @@ class HistoryPage(QWidget):
             )
         )
         st = sel.stats
-        for key, card in self.cards.items():
-            card.set_value(_db(getattr(st, key)) if st is not None else "--.-")
+        for key in ("leq", "lmax", "lmin", "peak"):
+            self.cards[key].set_value(_db(getattr(st, key)) if st is not None else "--.-")
+        for key, value in zip(("l10", "l50", "l90"), vm.exceedance_levels(), strict=True):
+            self.cards[key].set_value(_db(value))
 
     def _fill_table(self, sessions: list[SessionRecord]) -> None:
         self.table.blockSignals(True)
